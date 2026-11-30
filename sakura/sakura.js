@@ -2,8 +2,8 @@
 // Buds swell and open in a wave from the trunk to the twig tips, then the
 // spring wind starts to take the petals. Move the pointer to make a gust.
 //
-// Same technique as the lilies: vector shapes on a tiny offscreen canvas,
-// one pixel per character cell, redrawn as coloured glyphs.
+// The scene is drawn with canvas shapes; ../shared/ascii-screen.js turns it
+// into coloured glyphs.
 (() => {
   'use strict';
 
@@ -40,44 +40,7 @@
   const HAIKU = ['one soft gust of spring', 'a branch lets each petal go', 'pink snow, drifting east'];
 
   // ---------- helpers ----------
-  function rng(seed) {
-    return () => {
-      seed |= 0; seed = (seed + 0x6D2B79F5) | 0;
-      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-    };
-  }
-  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-  const lerp = (a, b, t) => a + (b - a) * t;
-  const prog = (T, start, dur) => clamp((T - start) / dur, 0, 1);
-  const easeOut = (t) => 1 - Math.pow(1 - t, 3);
-  const easeInOut = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
-  const smooth = (a, b, t) => { const x = clamp((t - a) / (b - a), 0, 1); return x * x * (3 - 2 * x); };
-  const rad = (d) => (d * Math.PI) / 180;
-
-  function rgbOf(c) {
-    if (c[0] === '#') {
-      const n = parseInt(c.slice(1), 16);
-      return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-    }
-    return c.match(/\d+/g).slice(0, 3).map(Number);
-  }
-  function mix(a, b, t) {
-    const A = rgbOf(a), B = rgbOf(b);
-    return `rgb(${Math.round(lerp(A[0], B[0], t))},${Math.round(lerp(A[1], B[1], t))},${Math.round(lerp(A[2], B[2], t))})`;
-  }
-  function bez(p, t) {
-    const u = 1 - t;
-    return [
-      u * u * u * p[0][0] + 3 * u * u * t * p[1][0] + 3 * u * t * t * p[2][0] + t * t * t * p[3][0],
-      u * u * u * p[0][1] + 3 * u * u * t * p[1][1] + 3 * u * t * t * p[2][1] + t * t * t * p[3][1],
-    ];
-  }
-  function bezAngle(p, t) {
-    const a = bez(p, Math.max(0, t - 0.01)), b = bez(p, Math.min(1, t + 0.01));
-    return Math.atan2(b[1] - a[1], b[0] - a[0]);
-  }
+  const { rng, clamp, lerp, prog, easeOut, easeInOut, smooth, rad, rgbOf, mix, bez, bezAngle } = AsciiScreen.util;
 
   // ---------- wind ----------
   // The branch is anchored off the left edge, so points further right swing more.
@@ -382,110 +345,45 @@
 
   // ---------- ascii renderer ----------
   const screen = document.getElementById('screen');
-  const sctx = screen.getContext('2d');
-  const off = document.createElement('canvas');
-  const octx = off.getContext('2d', { willReadFrequently: true });
+  const view = AsciiScreen.create({
+    canvas: screen, ramp: RAMP, world: [WORLD_W, WORLD_H],
+    anchorLeft: true, // the branch grows in from the left edge
+    density: [120, 80],
+    glow: { alpha: 0.45, blur: 0.45 },
+    floor: 14, curve: 0.7,
+    shimmer: { rate: 8, odds: 7, step: 1 },
+    lift: { base: 40, max: 1.25 },
+  });
 
-  let cols = 0, rows = 0, cellW = 0, cellH = 0, fontSize = 0, dpr = 1;
-  const styleCache = new Map();
-  function style(r, g, b) {
-    const key = (r << 16) | (g << 8) | b;
-    let s = styleCache.get(key);
-    if (!s) { s = `rgb(${r},${g},${b})`; styleCache.set(key, s); }
-    return s;
-  }
-  const FONT = 'Menlo, Consolas, "DejaVu Sans Mono", monospace';
-
-  function resize() {
-    dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = window.innerWidth, h = window.innerHeight;
-    fontSize = clamp(Math.floor(Math.min(w / 120, h / 80)), 5, 11);
-    sctx.font = `bold ${fontSize}px ${FONT}`;
-    cellW = sctx.measureText('M').width || fontSize * 0.6;
-    cellH = fontSize;
-    screen.width = Math.floor(w * dpr);
-    screen.height = Math.floor(h * dpr);
-    cols = Math.ceil(w / cellW);
-    rows = Math.ceil(h / cellH);
-    off.width = cols;
-    off.height = rows;
-  }
-
-  function drawHaiku(pal) {
+  // the haiku types itself out, bottom right
+  function drawHaiku(ctx, pal) {
     const shown = Math.floor((T - HAIKU_START) * 16);
     if (shown <= 0) return;
-    const size = Math.max(11, Math.round(fontSize * 1.5));
-    sctx.font = `italic ${size}px ${FONT}`;
-    sctx.textBaseline = 'alphabetic';
-    sctx.textAlign = 'right';
-    const w = window.innerWidth, h = window.innerHeight;
-    let left = shown;
+    const size = Math.max(11, Math.round(view.fontSize * 1.5));
+    ctx.font = `italic ${size}px ${view.font}`;
+    ctx.textBaseline = 'alphabetic';
+    ctx.textAlign = 'right';
+    ctx.fillStyle = pal.ink;
+    ctx.globalAlpha = 0.85;
+    const right = innerWidth - size * 2, bottom = innerHeight - size * 2;
+    let budget = shown;
     HAIKU.forEach((line, i) => {
-      const part = line.slice(0, clamp(left, 0, line.length));
-      left -= line.length + 6;
-      sctx.fillStyle = pal.ink;
-      sctx.globalAlpha = 0.85;
-      sctx.fillText(part, w - size * 2, h - size * 2 - (HAIKU.length - 1 - i) * size * 1.6);
+      ctx.fillText(line.slice(0, clamp(budget, 0, line.length)), right, bottom - (HAIKU.length - 1 - i) * size * 1.6);
+      budget -= line.length + 6; // a short pause between lines
     });
-    sctx.globalAlpha = 1;
-    sctx.textAlign = 'left';
-    sctx.font = `bold ${fontSize}px ${FONT}`;
+    ctx.globalAlpha = 1;
+    ctx.textAlign = 'left';
   }
 
-  function render(S, pal) {
-    const aspect = cellH / cellW;
-    const sx = Math.max(cols / WORLD_W, (rows * aspect) / WORLD_H);
-    octx.setTransform(1, 0, 0, 1, 0, 0);
-    octx.fillStyle = '#000';
-    octx.fillRect(0, 0, cols, rows);
-    // cover the screen (crop rather than letterbox), anchored to the left where the branch grows from
-    octx.setTransform(sx, 0, 0, sx / aspect, Math.min(0, (cols - WORLD_W * sx) / 2), (rows - (WORLD_H * sx) / aspect) / 2);
-
-    drawScene(octx, S, pal);
-
-    const data = octx.getImageData(0, 0, cols, rows).data;
-    sctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    sctx.fillStyle = '#000';
-    sctx.fillRect(0, 0, screen.width, screen.height);
-    sctx.save();
-    sctx.globalAlpha = 0.45;
-    sctx.filter = `blur(${Math.round(cellH * 0.45)}px)`;
-    sctx.imageSmoothingEnabled = true;
-    sctx.drawImage(off, 0, 0, cols * cellW, rows * cellH);
-    sctx.restore();
-    sctx.textBaseline = 'top';
-    sctx.font = `bold ${fontSize}px ${FONT}`;
-    const n = RAMP.length - 1;
-    const flick = Math.floor(T * 8);
-    for (let y = 0; y < rows; y++) {
-      for (let x = 0; x < cols; x++) {
-        const i = (y * cols + x) * 4;
-        const r = data[i], g = data[i + 1], b = data[i + 2];
-        const m = Math.max(r, g, b);
-        if (m < 14) continue;
-        const v = m / 255;
-        const h = ((x * 73856093) ^ (y * 19349663) ^ (flick * 83492791)) >>> 0;
-        const j = h % 7 === 0 ? (h & 8 ? 1 : -1) : 0;
-        const idx = clamp(Math.round(Math.pow(v, 0.7) * n) + j, 1, n);
-        const k = Math.min(1.25, (40 + 215 * v) / m);
-        sctx.fillStyle = style(Math.min(255, (r * k) | 0) & 0xf8, Math.min(255, (g * k) | 0) & 0xf8, Math.min(255, (b * k) | 0) & 0xf8);
-        sctx.fillText(RAMP[idx], x * cellW, y * cellH);
-      }
-    }
-    drawHaiku(pal);
-  }
+  const render = (S, pal) => view.draw(T, (g) => drawScene(g, S, pal), (ctx) => drawHaiku(ctx, pal));
 
   // ---------- loop ----------
   const S = buildScene();
   let palette = 0;
   let t0 = performance.now();
-  let last = 0;
   let prevT = 0;
 
-  function frame(now) {
-    requestAnimationFrame(frame);
-    if (now - last < 1000 / FPS) return;
-    last = now;
+  function tick(now) {
     T = (now - t0) / 1000;
     const dt = clamp(T - prevT, 0, 0.1);
     prevT = T;
@@ -496,7 +394,7 @@
   }
 
   const replay = () => { t0 = performance.now(); prevT = 0; petals = []; pointerGust = 0; };
-  window.addEventListener('resize', resize);
+  window.addEventListener('resize', view.resize);
   screen.addEventListener('click', replay);
   let lastX = null;
   window.addEventListener('pointermove', (e) => {
@@ -522,6 +420,6 @@
     }
   }
 
-  resize();
-  requestAnimationFrame(frame);
+  view.resize();
+  AsciiScreen.loop(FPS, tick);
 })();

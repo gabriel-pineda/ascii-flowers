@@ -47,45 +47,7 @@
   ];
 
   // ---------- helpers ----------
-  function rng(seed) {
-    return () => {
-      seed |= 0; seed = (seed + 0x6D2B79F5) | 0;
-      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-    };
-  }
-  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-  const lerp = (a, b, t) => a + (b - a) * t;
-  const prog = (T, start, dur) => clamp((T - start) / dur, 0, 1);
-  const easeOut = (t) => 1 - Math.pow(1 - t, 3);
-  const easeInOut = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
-  const smooth = (a, b, t) => { const x = clamp((t - a) / (b - a), 0, 1); return x * x * (3 - 2 * x); };
-  const rad = (d) => (d * Math.PI) / 180;
-  const wrapPi = (a) => ((((a + Math.PI) % TAU) + TAU) % TAU) - Math.PI;
-
-  function rgbOf(c) {
-    if (c[0] === '#') {
-      const n = parseInt(c.slice(1), 16);
-      return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-    }
-    return c.match(/\d+/g).slice(0, 3).map(Number);
-  }
-  function mix(a, b, t) {
-    const A = rgbOf(a), B = rgbOf(b);
-    return `rgb(${Math.round(lerp(A[0], B[0], t))},${Math.round(lerp(A[1], B[1], t))},${Math.round(lerp(A[2], B[2], t))})`;
-  }
-  function bez(p, t) {
-    const u = 1 - t;
-    return [
-      u * u * u * p[0][0] + 3 * u * u * t * p[1][0] + 3 * u * t * t * p[2][0] + t * t * t * p[3][0],
-      u * u * u * p[0][1] + 3 * u * u * t * p[1][1] + 3 * u * t * t * p[2][1] + t * t * t * p[3][1],
-    ];
-  }
-  function bezAngle(p, t) {
-    const a = bez(p, Math.max(0, t - 0.01)), b = bez(p, Math.min(1, t + 0.01));
-    return Math.atan2(b[1] - a[1], b[0] - a[0]);
-  }
+  const { rng, clamp, lerp, prog, easeOut, easeInOut, smooth, rad, wrapPi, rgbOf, mix, bez, bezAngle } = AsciiScreen.util;
 
   // a still night: only the faintest breathing movement, anchored at the ground
   let T = 0;
@@ -471,35 +433,14 @@
 
   // ---------- ascii renderer ----------
   const screen = document.getElementById('screen');
-  const sctx = screen.getContext('2d');
-  const off = document.createElement('canvas');
-  const octx = off.getContext('2d', { willReadFrequently: true });
-
-  let cols = 0, rows = 0, cellW = 0, cellH = 0, fontSize = 0, dpr = 1;
-  let view = { sx: 1, ox: 0, oy: 0, aspect: 2 };
-  const styleCache = new Map();
-  function style(r, g, b) {
-    const key = (r << 16) | (g << 8) | b;
-    let s = styleCache.get(key);
-    if (!s) { s = `rgb(${r},${g},${b})`; styleCache.set(key, s); }
-    return s;
-  }
-  const FONT = 'Menlo, Consolas, "DejaVu Sans Mono", monospace';
-
-  function resize() {
-    dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = window.innerWidth, h = window.innerHeight;
-    fontSize = clamp(Math.floor(Math.min(w / 120, h / 85)), 5, 11);
-    sctx.font = `bold ${fontSize}px ${FONT}`;
-    cellW = sctx.measureText('M').width || fontSize * 0.6;
-    cellH = fontSize;
-    screen.width = Math.floor(w * dpr);
-    screen.height = Math.floor(h * dpr);
-    cols = Math.ceil(w / cellW);
-    rows = Math.ceil(h / cellH);
-    off.width = cols;
-    off.height = rows;
-  }
+  const view = AsciiScreen.create({
+    canvas: screen, ramp: RAMP, world: [WORLD_W, WORLD_H],
+    density: [120, 85],
+    glow: { alpha: 0.5, blur: 0.6 },
+    floor: 16, curve: 0.8,
+    shimmer: { rate: 6, odds: 5, step: 2 },
+    lift: { base: 36, max: 1.3 },
+  });
 
   function clockText() {
     // 19:00 at the start, 06:30 at the fade
@@ -509,16 +450,16 @@
     return `${hh}:${mm}`;
   }
 
-  function drawOverlay(pal) {
-    const w = window.innerWidth, h = window.innerHeight;
-    const size = Math.max(11, Math.round(fontSize * 1.4));
+  function drawOverlay(sctx, pal) {
+    const w = innerWidth, h = innerHeight;
+    const size = Math.max(11, Math.round(view.fontSize * 1.4));
     const alpha = smooth(0.5, 2, T) * (1 - smooth(FADE, CYCLE - 0.5, T));
     sctx.globalAlpha = alpha * 0.8;
     sctx.fillStyle = pal.ink;
     sctx.textBaseline = 'top';
-    sctx.font = `bold ${size * 1.6}px ${FONT}`;
+    sctx.font = `bold ${size * 1.6}px ${view.font}`;
     sctx.fillText(clockText(), size * 2, size * 1.6);
-    sctx.font = `italic ${size}px ${FONT}`;
+    sctx.font = `italic ${size}px ${view.font}`;
     sctx.fillText('epiphyllum oxypetalum · queen of the night', size * 2, size * 1.6 + size * 2.2);
     const lines = ['she opens once, after dark,', 'and is gone by morning.'];
     const shown = Math.floor((T - (DAWN + 3)) * 16);
@@ -535,72 +476,24 @@
     sctx.globalAlpha = 1;
   }
 
-  function render(S, pal) {
-    const aspect = cellH / cellW;
-    // cover the screen; crop the edges rather than letterbox
-    const sx = Math.max(cols / WORLD_W, (rows * aspect) / WORLD_H);
-    const ox = (cols - WORLD_W * sx) / 2, oy = (rows - (WORLD_H * sx) / aspect) / 2;
-    view = { sx, ox, oy, aspect };
-    octx.setTransform(1, 0, 0, 1, 0, 0);
-    octx.fillStyle = '#000';
-    octx.fillRect(0, 0, cols, rows);
-    octx.setTransform(sx, 0, 0, sx / aspect, ox, oy);
-
-    drawScene(octx, S, pal);
-
-    const data = octx.getImageData(0, 0, cols, rows).data;
-    sctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    sctx.fillStyle = '#000';
-    sctx.fillRect(0, 0, screen.width, screen.height);
-    sctx.save();
-    sctx.globalAlpha = 0.5;
-    sctx.filter = `blur(${Math.round(cellH * 0.6)}px)`;
-    sctx.imageSmoothingEnabled = true;
-    sctx.drawImage(off, 0, 0, cols * cellW, rows * cellH);
-    sctx.restore();
-    sctx.textBaseline = 'top';
-    sctx.font = `bold ${fontSize}px ${FONT}`;
-    const n = RAMP.length - 1;
-    const flick = Math.floor(T * 6);
-    for (let y = 0; y < rows; y++) {
-      for (let x = 0; x < cols; x++) {
-        const i = (y * cols + x) * 4;
-        const r = data[i], g = data[i + 1], b = data[i + 2];
-        const m = Math.max(r, g, b);
-        if (m < 16) continue;
-        const v = m / 255;
-        const h = ((x * 73856093) ^ (y * 19349663) ^ (flick * 83492791)) >>> 0;
-        const j = h % 5 === 0 ? (h & 8 ? 2 : -2) : 0;
-        const idx = clamp(Math.round(Math.pow(v, 0.8) * n) + j, 1, n);
-        const k = Math.min(1.3, (36 + 219 * v) / m);
-        sctx.fillStyle = style(Math.min(255, (r * k) | 0) & 0xf8, Math.min(255, (g * k) | 0) & 0xf8, Math.min(255, (b * k) | 0) & 0xf8);
-        sctx.fillText(RAMP[idx], x * cellW, y * cellH);
-      }
-    }
-    drawOverlay(pal);
-  }
+  const render = (S, pal) => view.draw(T, (g) => drawScene(g, S, pal), (ctx) => drawOverlay(ctx, pal));
 
   // ---------- loop ----------
   const S = buildScene();
   let palette = 0;
   let t0 = performance.now();
-  let last = 0;
 
-  function frame(now) {
-    requestAnimationFrame(frame);
-    if (now - last < 1000 / FPS) return;
-    last = now;
-    T = ((now - t0) / 1000) % CYCLE;
+  function tick(now) {
+    T = ((now - t0) / 1000) % CYCLE; // one loop is one night
     render(S, PALETTES[palette]);
   }
 
   const replay = () => { t0 = performance.now(); };
-  window.addEventListener('resize', resize);
+  window.addEventListener('resize', view.resize);
   screen.addEventListener('click', replay);
   window.addEventListener('pointermove', (e) => {
     // screen pixels → world units, so fireflies gather where the pointer is
-    const cx = e.clientX / cellW, cy = e.clientY / cellH;
-    pointer = [(cx - view.ox) / view.sx, (cy - view.oy) / (view.sx / view.aspect)];
+    pointer = view.toWorld(e.clientX, e.clientY);
   });
   window.addEventListener('pointerleave', () => { pointer = null; });
   window.addEventListener('keydown', (e) => {
@@ -613,6 +506,6 @@
   if (q.has('p')) palette = clamp(+q.get('p') | 0, 0, PALETTES.length - 1);
   if (q.has('t')) t0 = performance.now() - +q.get('t') * 1000;
 
-  resize();
-  requestAnimationFrame(frame);
+  view.resize();
+  AsciiScreen.loop(FPS, tick);
 })();
